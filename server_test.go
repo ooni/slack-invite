@@ -367,8 +367,13 @@ func TestSlackWebhookMessage(t *testing.T) {
 		}
 	}
 	all := strings.Join(typed, "\n")
-	if !strings.Contains(all, "Email: j_o_h_n@example.org") || !strings.Contains(all, "Note: "+note) {
+	escaped := "Note: hi &lt;!channel&gt; see https://not-slack.example\nsecond line"
+	if !strings.Contains(all, "Email: j_o_h_n@example.org") || !strings.Contains(all, escaped) {
 		t.Fatalf("blocks: %q", typed)
+	}
+	// & < > are Slack's control characters in every text object
+	if strings.Contains(all, "<!channel>") {
+		t.Fatalf("not escaped: %q", all)
 	}
 	if got["unfurl_links"] != false {
 		t.Fatalf("links unfurl: %v", got)

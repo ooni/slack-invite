@@ -77,11 +77,13 @@ func (s *SlackWebhook) Notify(ctx context.Context, req Request) error {
 }
 
 // message builds the Slack message. What visitors typed goes in plain_text
-// objects, which Slack shows as typed: no formatting, links or mentions, so
-// an admin sees the address exactly as it will be invited.
+// objects, escaped, which Slack shows as typed: no formatting, links or
+// mentions, so an admin sees the address exactly as it will be invited.
 func (s *SlackWebhook) message(req Request) map[string]any {
+	// Slack treats & < > as control characters in all text objects, and
+	// decodes these entities back for display
 	plain := func(text string) map[string]any {
-		return map[string]any{"type": "plain_text", "text": text, "emoji": false}
+		return map[string]any{"type": "plain_text", "text": escape(text), "emoji": false}
 	}
 	title := fmt.Sprintf("Request to join %s on Slack", s.Workspace)
 	blocks := []map[string]any{
@@ -92,16 +94,24 @@ func (s *SlackWebhook) message(req Request) map[string]any {
 		blocks = append(blocks, map[string]any{"type": "section", "text": plain("Note: " + req.Note)})
 	}
 	blocks = append(blocks, map[string]any{
-		"type":     "context",
-		"elements": []any{plain("To invite them: workspace menu → Invite people. To decline, do nothing.")},
+		"type": "context",
+		"elements": []any{plain(fmt.Sprintf(
+			"To invite them: click the workspace name in the sidebar, then Invite people to %s. To decline, do nothing.",
+			s.Workspace))},
 	})
 	return map[string]any{
 		// For notifications; nothing the visitor typed
-		"text":         title,
+		"text":         escape(title),
 		"blocks":       blocks,
 		"unfurl_links": false,
 		"unfurl_media": false,
 	}
+}
+
+// escape replaces the characters Slack uses for parsing (& < >) with the
+// entities it shows as those characters.
+func escape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
 // hidden reports whether r is a control or formatting character, such as

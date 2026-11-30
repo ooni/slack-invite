@@ -55,7 +55,9 @@ From the environment:
 | `LISTEN_ADDR` | Address to listen on (default `:3000`; the image sets `:80`) |
 
 Without the Slack settings, set the link in the parameter by hand; the 30
-days count from when it was written:
+days count from when it was written. The service reads the parameter every
+hour, and at start, so restart it (or wait) for the page to give out the new
+link:
 
     aws ssm put-parameter --name <parameter> --type String --overwrite \
         --value 'https://join.slack.com/t/<workspace>/shared_invite/...'

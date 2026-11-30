@@ -22,8 +22,9 @@ const (
 	// How long Slack keeps a shared invite link active
 	inviteLinkLifetime = 30 * 24 * time.Hour
 	// How often the link is read again from the store and reminders are
-	// checked
-	inviteRefreshInterval = 5 * time.Minute
+	// checked. A link set by hand in the store is given out within this
+	// time (or at the next start); one set with the slash command at once
+	inviteRefreshInterval = time.Hour
 	// Time allowed for one read or write of the store
 	inviteStoreTimeout = 5 * time.Second
 	// The slash command admins set the link with, as named in the Slack app

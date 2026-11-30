@@ -183,6 +183,11 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("slash command without its settings: status %d", w.Code)
 	}
 
+	s, _, err = fromEnv(env(good(map[string]string{"SLACK_ADMIN_USERS": "U0ADA, U0BOB"})), store)
+	if err != nil || !s.Command.(*InviteCommand).AdminUsers["U0BOB"] || len(s.Command.(*InviteCommand).AdminUsers) != 2 {
+		t.Fatalf("SLACK_ADMIN_USERS: %v", err)
+	}
+
 	bad := []map[string]string{
 		{"SLACK_WEBHOOK_URL_FILE": "/x"},
 		{"SLACK_WEBHOOK_URL": "https://evil.example/hook"},
@@ -193,6 +198,7 @@ func TestFromEnv(t *testing.T) {
 		{"SLACK_SIGNING_SECRET": "   "},
 		{"SLACK_SIGNING_SECRET": "", "SLACK_SIGNING_SECRET_FILE": blank},
 		{"SLACK_SIGNING_SECRET": "short"},
+		{"SLACK_ADMIN_USERS": "U0ADA,@bob"},
 		{"SLACK_ADMIN_CHANNEL": ""}, // the secret alone
 		{"SLACK_ADMIN_CHANNEL": "#admins"},
 		{"INVITE_LINK_PARAMETER": ""},

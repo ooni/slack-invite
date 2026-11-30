@@ -43,8 +43,11 @@ type InviteCommand struct {
 	SigningSecret []byte
 	// AdminChannel is the ID of the channel the link may be set from
 	AdminChannel string
-	Invites      *Invites
-	Now          func() time.Time
+	// AdminUsers, if not empty, are the IDs of the only users who may set
+	// it, in that channel
+	AdminUsers map[string]bool
+	Invites    *Invites
+	Now        func() time.Time
 }
 
 func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +83,11 @@ func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, replyEphemeral, c.status(inAdminChannel))
 		return
 	}
-	if !inAdminChannel {
+	user := form.Get("user_id")
+	if !slackUserID.MatchString(user) {
+		user = ""
+	}
+	if !inAdminChannel || (len(c.AdminUsers) > 0 && !c.AdminUsers[user]) {
 		reply(w, replyEphemeral, "Denied.")
 		return
 	}
@@ -88,10 +95,6 @@ func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		reply(w, replyEphemeral, escape(fmt.Sprintf("Not set: %v.", err)))
 		return
-	}
-	user := form.Get("user_id")
-	if !slackUserID.MatchString(user) {
-		user = ""
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), commandTimeout)
 	defer cancel()

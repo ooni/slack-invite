@@ -14,6 +14,9 @@
 //	                        (C0123...); with the signing secret, turns on the
 //	                        slash command, otherwise the link is set in the
 //	                        parameter by hand
+//	SLACK_ADMIN_USERS       IDs of the only users who may set the link
+//	                        (U0123...,U0456...), in the admin channel;
+//	                        empty: anyone in it
 //	SLACK_WEBHOOK_URL       incoming webhook the reminders are posted to, in
 //	                        the admin channel (https://hooks.slack.com/services/...);
 //	                        without it, reminders only go to the log
@@ -156,6 +159,16 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 			return nil, "", fmt.Errorf("SLACK_SIGNING_SECRET: shorter than %d characters; copy it from the app's Basic Information page", minSigningSecret)
 		}
 		command = &InviteCommand{SigningSecret: []byte(secret), AdminChannel: channel, Now: time.Now}
+		if users := getenv("SLACK_ADMIN_USERS"); users != "" {
+			command.AdminUsers = map[string]bool{}
+			for _, u := range strings.Split(users, ",") {
+				u = strings.TrimSpace(u)
+				if !slackUserID.MatchString(u) {
+					return nil, "", fmt.Errorf("SLACK_ADMIN_USERS: %q is not a user ID like U0123ABCD", u)
+				}
+				command.AdminUsers[u] = true
+			}
+		}
 	}
 
 	page := Page{Workspace: getenv("WORKSPACE_NAME"), ContactEmail: getenv("CONTACT_EMAIL")}

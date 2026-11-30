@@ -212,6 +212,30 @@ func TestCommandIsDeniedElsewhere(t *testing.T) {
 	}
 }
 
+func TestCommandAdminUsers(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, _ := newInvites(c)
+	cmd := newCommand(c, inv)
+	cmd.AdminUsers = map[string]bool{"U0BOB": true}
+	// command() sends as U0ADA, who isn't on the list
+	code, got := command(t, cmd, c, testChannel, testLink)
+	if code != 200 || got["text"] != "Denied." || store.saves != 0 {
+		t.Fatalf("not on the list: %d %v", code, got)
+	}
+	// Anyone may still ask for the link
+	if _, got := command(t, cmd, c, testChannel, ""); !strings.Contains(got["text"], "no active invite link") {
+		t.Fatalf("status: %v", got)
+	}
+	cmd.AdminUsers["U0ADA"] = true
+	if _, got := command(t, cmd, c, testChannel, testLink); got["response_type"] != replyInChannel || store.saves != 1 {
+		t.Fatalf("on the list: %v", got)
+	}
+	// The list doesn't widen the channel check
+	if _, got := command(t, cmd, c, "C0OTHER", testLink); got["text"] != "Denied." {
+		t.Fatalf("on the list, other channel: %v", got)
+	}
+}
+
 func TestCommandShowsTheLink(t *testing.T) {
 	c := &clock{testStart}
 	inv, _, _ := newInvites(c)

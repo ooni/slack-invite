@@ -30,7 +30,8 @@ than 5 minutes from now, so a captured one can't be replayed.
 The link is kept in an SSM parameter, as JSON with when it was set, by
 whom (a Slack user ID) and which reminders were sent, so a restarted
 service finds it and doesn't remind again. A bare link put in the parameter
-by hand also works, counted from when the parameter was last modified.
+by hand also works, counted from when the parameter was last modified (as
+is JSON without `set_at`).
 
 Visitors give the service nothing, and nothing about them is logged. Anyone
 who has the link can join, and pass it on, until it expires.
@@ -44,16 +45,19 @@ From the environment:
 | `INVITE_LINK_PARAMETER` | Required. SSM parameter that holds the link. Needs `AWS_REGION`, and credentials that may read and write the parameter (on ECS, the task role) |
 | `SLACK_SIGNING_SECRET` | The Slack app's signing secret (Basic Information → App Credentials). With `SLACK_ADMIN_CHANNEL`, turns on `/invite-link` |
 | `SLACK_SIGNING_SECRET_FILE` | Or a file holding it |
-| `SLACK_ADMIN_CHANNEL` | ID of the channel the link may be set from (`C0123...`; channel details → About) |
+| `SLACK_ADMIN_CHANNEL` | ID of the channel the link may be set from (`C0123...`; channel details → About). Make it a private channel: anyone can join the workspace |
+| `SLACK_ADMIN_USERS` | IDs of the only users who may set the link, comma-separated (`U0123...`; profile → ⋮ → Copy member ID). Empty: anyone in the admin channel |
 | `SLACK_WEBHOOK_URL` | Incoming webhook the reminders are posted to, in the admin channel (`https://hooks.slack.com/services/...`). Without it, reminders only go to the log |
 | `SLACK_WEBHOOK_URL_FILE` | Or a file holding it |
 | `WORKSPACE_NAME` | Shown on the page and in reminders (default `OONI`) |
 | `CONTACT_EMAIL` | Shown for people who have trouble joining |
-| `SLACK_SIGNIN_URL` | The workspace's URL (`https://<workspace>.slack.com/`), linked for members to sign in |
+| `SLACK_SIGNIN_URL` | The workspace's URL (`https://<workspace>.slack.com/`), linked for members to sign in. Invite links of other workspaces are then refused, from the command and from the parameter |
 | `LISTEN_ADDR` | Address to listen on (default `:3000`; the image sets `:80`) |
 
 Without the Slack settings, set the link in the parameter by hand; the 30
-days count from when it was written:
+days count from when it was written. The service reads the parameter every
+hour, and at start, so restart it (or wait) for the page to give out the new
+link:
 
     aws ssm put-parameter --name <parameter> --type String --overwrite \
         --value 'https://join.slack.com/t/<workspace>/shared_invite/...'

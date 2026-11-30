@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,10 @@ func TestFromEnv(t *testing.T) {
 	}
 	var gotName string
 	store := func(name string) (LinkStore, error) { gotName = name; return &fakeStore{}, nil }
+	blank := t.TempDir() + "/blank"
+	if err := os.WriteFile(blank, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	s, addr, err := fromEnv(env(good(map[string]string{"SLACK_WEBHOOK_URL": hook + "\n"})), store)
 	if err != nil || addr != ":3000" || s.Page.Workspace != "OONI" || s.Invites == nil || s.Command == nil ||
@@ -178,6 +183,15 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("slash command without its settings: status %d", w.Code)
 	}
 
+	s, _, err = fromEnv(env(good(map[string]string{"SLACK_SIGNIN_URL": "https://openobservatory.slack.com/"})), store)
+	if err != nil || s.Invites.Domain != "openobservatory" {
+		t.Fatalf("domain from SLACK_SIGNIN_URL: %v", err)
+	}
+	s, _, err = fromEnv(env(good(map[string]string{"SLACK_ADMIN_USERS": "U0ADA, U0BOB"})), store)
+	if err != nil || !s.Command.(*InviteCommand).AdminUsers["U0BOB"] || len(s.Command.(*InviteCommand).AdminUsers) != 2 {
+		t.Fatalf("SLACK_ADMIN_USERS: %v", err)
+	}
+
 	bad := []map[string]string{
 		{"SLACK_WEBHOOK_URL_FILE": "/x"},
 		{"SLACK_WEBHOOK_URL": "https://evil.example/hook"},
@@ -185,10 +199,16 @@ func TestFromEnv(t *testing.T) {
 		{"SLACK_WEBHOOK_URL": "", "SLACK_WEBHOOK_URL_FILE": "/does/not/exist"},
 		{"SLACK_SIGNING_SECRET": ""}, // the channel alone
 		{"SLACK_SIGNING_SECRET": "", "SLACK_SIGNING_SECRET_FILE": "/does/not/exist"},
+		{"SLACK_SIGNING_SECRET": "   "},
+		{"SLACK_SIGNING_SECRET": "", "SLACK_SIGNING_SECRET_FILE": blank},
+		{"SLACK_SIGNING_SECRET": "short"},
+		{"SLACK_ADMIN_USERS": "U0ADA,@bob"},
 		{"SLACK_ADMIN_CHANNEL": ""}, // the secret alone
 		{"SLACK_ADMIN_CHANNEL": "#admins"},
 		{"INVITE_LINK_PARAMETER": ""},
 		{"SLACK_SIGNIN_URL": "javascript:alert(1)"},
+		{"SLACK_SIGNIN_URL": "https://example.org/"},
+		{"SLACK_SIGNIN_URL": "https://evil.example/.slack.com"},
 	}
 	for _, m := range bad {
 		if _, _, err := fromEnv(env(good(m)), store); err == nil {

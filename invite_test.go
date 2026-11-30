@@ -65,9 +65,14 @@ func (f *fakeStore) Save(ctx context.Context, l InviteLink) error {
 type fakeReminder struct {
 	texts []string
 	err   error
+	// during, if set, runs while a reminder is being posted
+	during func()
 }
 
 func (f *fakeReminder) Remind(ctx context.Context, text string) error {
+	if f.during != nil {
+		f.during()
+	}
 	if f.err != nil {
 		return f.err
 	}
@@ -141,6 +146,7 @@ func TestParseInviteURL(t *testing.T) {
 		"https://join.slack.com:8443/t/openobservatory/shared_invite/zt-1",
 		"https://join.slack.com/t/openobservatory/shared_invite/zt-1?x=1",
 		"https://join.slack.com/t/openobservatory/shared_invite/zt-1#x",
+		"https://join.slack.com/t/openobservatory/shared_invite/zt-1?",
 		"https://join.slack.com/t/openobservatory/shared_invite/",
 		"https://join.slack.com/t/openobservatory/shared_invite/zt-1/more",
 		"https://join.slack.com/t/openobservatory/other/zt-1",
@@ -168,6 +174,11 @@ func TestParseStoredLink(t *testing.T) {
 	l, err = parseStoredLink(string(stored), modified)
 	if err != nil || l.URL != testLink || !l.SetAt.Equal(testStart) || l.Reminders != 2 {
 		t.Fatalf("JSON: %+v %v", l, err)
+	}
+	// JSON written by hand without set_at
+	l, err = parseStoredLink(`{"url":"`+testLink+`"}`, modified)
+	if err != nil || !l.SetAt.Equal(modified) {
+		t.Fatalf("no set_at: %+v %v", l, err)
 	}
 	if l, err := parseStoredLink("{}", modified); err != nil || l.URL != "" {
 		t.Fatalf("no link yet: %+v %v", l, err)
@@ -209,6 +220,49 @@ func TestCommandIsDeniedElsewhere(t *testing.T) {
 	}
 	if store.saves != 0 {
 		t.Fatal("the link was set from another channel")
+	}
+}
+
+func TestCommandAdminUsers(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, _ := newInvites(c)
+	cmd := newCommand(c, inv)
+	cmd.AdminUsers = map[string]bool{"U0BOB": true}
+	// command() sends as U0ADA, who isn't on the list
+	code, got := command(t, cmd, c, testChannel, testLink)
+	if code != 200 || got["text"] != "Denied." || store.saves != 0 {
+		t.Fatalf("not on the list: %d %v", code, got)
+	}
+	// Anyone may still ask for the link
+	if _, got := command(t, cmd, c, testChannel, ""); !strings.Contains(got["text"], "no active invite link") {
+		t.Fatalf("status: %v", got)
+	}
+	cmd.AdminUsers["U0ADA"] = true
+	if _, got := command(t, cmd, c, testChannel, testLink); got["response_type"] != replyInChannel || store.saves != 1 {
+		t.Fatalf("on the list: %v", got)
+	}
+	// The list doesn't widen the channel check
+	if _, got := command(t, cmd, c, "C0OTHER", testLink); got["text"] != "Denied." {
+		t.Fatalf("on the list, other channel: %v", got)
+	}
+}
+
+func TestConfiguredDomainWins(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, _ := newInvites(c)
+	inv.Domain = "anotherworkspace"
+	// The request's team_domain (testDomain) doesn't widen the check
+	_, got := command(t, newCommand(c, inv), c, testChannel, testLink)
+	if !strings.HasPrefix(got["text"], "Not set: ") || store.saves != 0 {
+		t.Fatalf("%v", got)
+	}
+	// A stored link of another workspace isn't given out
+	store.Save(context.Background(), InviteLink{URL: testLink, SetAt: testStart})
+	if err := inv.Refresh(context.Background()); err == nil {
+		t.Fatal("refreshed with another workspace's link")
+	}
+	if _, active := inv.Current(); active {
+		t.Fatal("gives out another workspace's link")
 	}
 }
 
@@ -255,6 +309,41 @@ func TestCommandRefusesBadLinks(t *testing.T) {
 	}
 	if store.saves != 0 {
 		t.Fatal("a bad link was stored")
+	}
+}
+
+func TestCommandNeedsItsKeyAndChannel(t *testing.T) {
+	c := &clock{testStart}
+	for name, cmd := range map[string]*InviteCommand{
+		"no key":     {AdminChannel: testChannel, Now: c.Now},
+		"no channel": {SigningSecret: []byte(testSecret), Now: c.Now},
+	} {
+		inv, store, _ := newInvites(c)
+		cmd.Invites = inv
+		// Signed with the key it has (none, for "no key")
+		body := url.Values{"command": {inviteCommand}, "text": {testLink}, "channel_id": {cmd.AdminChannel}}.Encode()
+		ts := strconv.FormatInt(c.now.Unix(), 10)
+		mac := hmac.New(sha256.New, cmd.SigningSecret)
+		mac.Write([]byte("v0:" + ts + ":" + body))
+		r := httptest.NewRequest("POST", "/slack/commands", strings.NewReader(body))
+		r.Header.Set("X-Slack-Request-Timestamp", ts)
+		r.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		cmd.ServeHTTP(w, r)
+		if w.Code != http.StatusServiceUnavailable || store.saves != 0 {
+			t.Errorf("%s: status %d, %d saves", name, w.Code, store.saves)
+		}
+	}
+}
+
+func TestCommandChecksTheCommandName(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, _ := newInvites(c)
+	body := url.Values{"command": {"/other"}, "text": {testLink}, "channel_id": {testChannel}, "team_domain": {testDomain}}.Encode()
+	w := httptest.NewRecorder()
+	newCommand(c, inv).ServeHTTP(w, signedRequest(body, c.now))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unknown command.") || store.saves != 0 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 }
 
@@ -386,6 +475,59 @@ func TestReminderIsRetriedWhenPostingFails(t *testing.T) {
 	inv.remind(context.Background())
 	if len(rem.texts) != 1 || !strings.Contains(rem.texts[0], "1 day") {
 		t.Fatalf("%q", rem.texts)
+	}
+}
+
+func TestReminderKeepsALinkSetMeanwhile(t *testing.T) {
+	newLink := strings.Replace(testLink, "zt-3abc123", "zt-4def456", 1)
+	for name, setMeanwhile := range map[string]func(inv *Invites, store *fakeStore){
+		// Set here, while the reminder is posted: it must not wait for it
+		"set here": func(inv *Invites, store *fakeStore) {
+			done := make(chan error, 1)
+			go func() { _, err := inv.Set(context.Background(), newLink, "U0ADA"); done <- err }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("setting the link waited for the reminder")
+			}
+		},
+		// By hand, or by another instance of the service
+		"set elsewhere": func(inv *Invites, store *fakeStore) {
+			store.Save(context.Background(), InviteLink{URL: newLink, SetAt: inv.Now()})
+		},
+	} {
+		c := &clock{testStart}
+		inv, store, rem := newInvites(c)
+		inv.Set(context.Background(), testLink, "")
+		c.now = testStart.Add(inviteLinkLifetime - day)
+		rem.during = func() { setMeanwhile(inv, store) }
+		inv.remind(context.Background())
+
+		stored, _ := store.Load(context.Background())
+		current, _ := inv.Current()
+		if len(rem.texts) != 1 || stored.URL != newLink || stored.Reminders != 0 || current.URL != newLink {
+			t.Fatalf("%s: reminders %q, stored %+v, current %+v", name, rem.texts, stored, current)
+		}
+	}
+}
+
+func TestNoReminderWhenTheLinkCantBeRead(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, rem := newInvites(c)
+	inv.Set(context.Background(), testLink, "")
+	c.now = testStart.Add(inviteLinkLifetime - day)
+	store.err = errors.New("ThrottlingException")
+	inv.tick(context.Background())
+	if len(rem.texts) != 0 {
+		t.Fatalf("reminded from an old copy: %q", rem.texts)
+	}
+	store.err = nil
+	inv.tick(context.Background())
+	if len(rem.texts) != 1 {
+		t.Fatalf("no reminder once the link could be read: %q", rem.texts)
 	}
 }
 

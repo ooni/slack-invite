@@ -43,11 +43,20 @@ type InviteCommand struct {
 	SigningSecret []byte
 	// AdminChannel is the ID of the channel the link may be set from
 	AdminChannel string
-	Invites      *Invites
-	Now          func() time.Time
+	// AdminUsers, if not empty, are the IDs of the only users who may set
+	// it, in that channel
+	AdminUsers map[string]bool
+	Invites    *Invites
+	Now        func() time.Time
 }
 
 func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Without a key there is nothing to check a signature with: refuse
+	// everything rather than accept what an empty key signs
+	if len(c.SigningSecret) == 0 || c.AdminChannel == "" {
+		http.Error(w, "the slash command is not set up", http.StatusServiceUnavailable)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCommandBody))
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -62,6 +71,11 @@ func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	// Another command pointed at this URL must not act as this one
+	if form.Get("command") != inviteCommand {
+		reply(w, replyEphemeral, "Unknown command.")
+		return
+	}
 	inAdminChannel := form.Get("channel_id") == c.AdminChannel
 
 	text := strings.TrimSpace(form.Get("text"))
@@ -69,18 +83,22 @@ func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, replyEphemeral, c.status(inAdminChannel))
 		return
 	}
-	if !inAdminChannel {
-		reply(w, replyEphemeral, "Denied.")
-		return
-	}
-	link, err := ParseInviteURL(text, form.Get("team_domain"))
-	if err != nil {
-		reply(w, replyEphemeral, escape(fmt.Sprintf("Not set: %v.", err)))
-		return
-	}
 	user := form.Get("user_id")
 	if !slackUserID.MatchString(user) {
 		user = ""
+	}
+	if !inAdminChannel || (len(c.AdminUsers) > 0 && !c.AdminUsers[user]) {
+		reply(w, replyEphemeral, "Denied.")
+		return
+	}
+	domain := c.Invites.Domain
+	if domain == "" {
+		domain = form.Get("team_domain")
+	}
+	link, err := ParseInviteURL(text, domain)
+	if err != nil {
+		reply(w, replyEphemeral, escape(fmt.Sprintf("Not set: %v.", err)))
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), commandTimeout)
 	defer cancel()

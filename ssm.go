@@ -43,6 +43,9 @@ func (s *SSMStore) Load(ctx context.Context) (InviteLink, error) {
 	if err != nil {
 		return InviteLink{}, fmt.Errorf("reading %s: %w", s.Name, err)
 	}
+	if out.Parameter == nil {
+		return InviteLink{}, fmt.Errorf("reading %s: no parameter in the answer", s.Name)
+	}
 	return parseStoredLink(aws.ToString(out.Parameter.Value), aws.ToTime(out.Parameter.LastModifiedDate))
 }
 
@@ -64,7 +67,8 @@ func (s *SSMStore) Save(ctx context.Context, link InviteLink) error {
 }
 
 // parseStoredLink reads a stored link. A bare URL, as someone may put in the
-// parameter by hand, counts as set when the parameter was last modified.
+// parameter by hand, or JSON without set_at, counts as set when the
+// parameter was last modified.
 func parseStoredLink(value string, modified time.Time) (InviteLink, error) {
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(value, "https://") {
@@ -87,5 +91,8 @@ func parseStoredLink(value string, modified time.Time) (InviteLink, error) {
 		return InviteLink{}, fmt.Errorf("the stored invite link: %w", err)
 	}
 	l.URL = link
+	if l.SetAt.IsZero() {
+		l.SetAt = modified.UTC()
+	}
 	return l, nil
 }

@@ -1,6 +1,6 @@
 FROM docker.io/library/golang:1.27-trixie AS build
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
 COPY *.go ./
 COPY templates ./templates
 COPY assets ./assets

@@ -1,29 +1,39 @@
 # slack-invite
 
-A page where people ask to join OONI's Slack. It replaces slackin, which
+A page that gives out OONI's Slack invite link. It replaces slackin, which
 invited people through Slack's undocumented `users.admin.invite` and a legacy
 token, both of which Slack has been shutting down.
 
 ## How it works
 
-1. Someone enters their email address at slack.ooni.org (and, if `ASK_NOTE`
-   is set, what brings them to OONI).
-2. The service posts the request to an admin Slack channel through an
-   incoming webhook.
-3. An admin invites them from Slack (workspace menu → Invite people). Slack
-   emails them an invitation for their address. To decline, do nothing.
+Slack's free plan has no API for inviting people, but an admin can make a
+shared invite link that anyone can join with. Slack keeps it active for 30
+days, or until 400 people have used it.
 
-Nothing is stored or logged. The service sends Slack only the email
-address (Slack sees visitors' IP addresses anyway once they join). For rate
-limiting it counts IP addresses in memory by a 16-bit ID, the start of an
-HMAC keyed with a random key made for each window. About 65,000 IPv4
-addresses share each ID, so an ID can't tell which address visited, even
-with the key; at the end of the window the counts and the key are thrown
-away together. A hidden
-honeypot field and rate limits (by default 3 requests per IPv4 address or
-IPv6 /64, and 30 overall, per hour) keep spam down, and forms posted from other sites
-are refused. What visitors type reaches Slack as plain text, shown exactly
-as typed, without control or formatting characters.
+1. An admin makes a link in Slack (click the workspace name, then Invite
+   people to OONI, then Copy invite link) and sets it from the admin channel
+   with `/invite-link <link>`. The channel sees who set it and when it
+   expires.
+2. slack.ooni.org gives the link to whoever visits, with a Join button.
+3. Slack doesn't say when a link expires, so the service counts 30 days from
+   when it was set. It reminds the admin channel 5 days and 1 day before,
+   and when the link has expired, through an incoming webhook. Until a new
+   link is set, the page says there is none and shows `CONTACT_EMAIL`.
+
+`/invite-link` with nothing after it tells whoever sends it, from any
+channel, the current link and when it expires (only they see the answer).
+A link sent from any channel but the admin channel gets only "Denied.", so
+the answer doesn't say where the link can be set. Slash command requests
+are checked against the app's signing secret, and refused if signed more
+than 5 minutes from now, so a captured one can't be replayed.
+
+The link is kept in an SSM parameter, as JSON with when it was set, by
+whom (a Slack user ID) and which reminders were sent, so a restarted
+service finds it and doesn't remind again. A bare link put in the parameter
+by hand also works, counted from when the parameter was last modified.
+
+Visitors give the service nothing, and nothing about them is logged. Anyone
+who has the link can join, and pass it on, until it expires.
 
 ## Configuration
 
@@ -31,20 +41,29 @@ From the environment:
 
 | Variable | |
 |---|---|
-| `SLACK_WEBHOOK_URL` | Incoming webhook of the admin channel (`https://hooks.slack.com/services/...`) |
+| `INVITE_LINK_PARAMETER` | Required. SSM parameter that holds the link. Needs `AWS_REGION`, and credentials that may read and write the parameter (on ECS, the task role) |
+| `SLACK_SIGNING_SECRET` | The Slack app's signing secret (Basic Information → App Credentials). With `SLACK_ADMIN_CHANNEL`, turns on `/invite-link` |
+| `SLACK_SIGNING_SECRET_FILE` | Or a file holding it |
+| `SLACK_ADMIN_CHANNEL` | ID of the channel the link may be set from (`C0123...`; channel details → About) |
+| `SLACK_WEBHOOK_URL` | Incoming webhook the reminders are posted to, in the admin channel (`https://hooks.slack.com/services/...`). Without it, reminders only go to the log |
 | `SLACK_WEBHOOK_URL_FILE` | Or a file holding it |
-| `WORKSPACE_NAME` | Shown on the page and in requests (default `OONI`) |
-| `CONTACT_EMAIL` | Shown as a fallback for people who can't use the form |
+| `WORKSPACE_NAME` | Shown on the page and in reminders (default `OONI`) |
+| `CONTACT_EMAIL` | Shown for people who have trouble joining |
 | `SLACK_SIGNIN_URL` | The workspace's URL (`https://<workspace>.slack.com/`), linked for members to sign in |
-| `ASK_NOTE` | `true` to also ask what brings people to the workspace and pass it on. Off by default: only the email address is asked for |
-| `CLIENT_IP_HEADER` | Header the load balancer puts the client's address in (`X-Forwarded-For` behind an AWS load balancer; its last address is used). Only for rate limiting |
-| `RATE_LIMIT_PER_CLIENT` | Requests allowed per IPv4 address or IPv6 /64 in each window (default `3`) |
-| `RATE_LIMIT_TOTAL` | Requests allowed overall in each window (default `30`) |
-| `RATE_LIMIT_WINDOW` | The window, e.g. `1h` or `30m`, at least `1m` (default `1h`) |
 | `LISTEN_ADDR` | Address to listen on (default `:3000`; the image sets `:80`) |
 
-To make the webhook: create a Slack app in the workspace, turn on Incoming
-Webhooks, and add one for the admin channel.
+Without the Slack settings, set the link in the parameter by hand; the 30
+days count from when it was written:
+
+    aws ssm put-parameter --name <parameter> --type String --overwrite \
+        --value 'https://join.slack.com/t/<workspace>/shared_invite/...'
+
+The Slack app (the one whose incoming webhook posts to the admin channel)
+needs a slash command: Slash Commands → Create New Command, named
+`/invite-link`, with the Request URL `https://slack.ooni.org/slack/commands`.
+Reinstall the app to the
+workspace afterwards. Adding the command only adds the `commands` scope:
+the app reads no messages.
 
 ## Building and deploying
 

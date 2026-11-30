@@ -48,6 +48,12 @@ type InviteCommand struct {
 }
 
 func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Without a key there is nothing to check a signature with: refuse
+	// everything rather than accept what an empty key signs
+	if len(c.SigningSecret) == 0 || c.AdminChannel == "" {
+		http.Error(w, "the slash command is not set up", http.StatusServiceUnavailable)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCommandBody))
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -60,6 +66,11 @@ func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	form, err := url.ParseQuery(string(body))
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// Another command pointed at this URL must not act as this one
+	if form.Get("command") != inviteCommand {
+		reply(w, replyEphemeral, "Unknown command.")
 		return
 	}
 	inAdminChannel := form.Get("channel_id") == c.AdminChannel

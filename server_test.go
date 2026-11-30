@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,10 @@ func TestFromEnv(t *testing.T) {
 	}
 	var gotName string
 	store := func(name string) (LinkStore, error) { gotName = name; return &fakeStore{}, nil }
+	blank := t.TempDir() + "/blank"
+	if err := os.WriteFile(blank, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	s, addr, err := fromEnv(env(good(map[string]string{"SLACK_WEBHOOK_URL": hook + "\n"})), store)
 	if err != nil || addr != ":3000" || s.Page.Workspace != "OONI" || s.Invites == nil || s.Command == nil ||
@@ -185,6 +190,9 @@ func TestFromEnv(t *testing.T) {
 		{"SLACK_WEBHOOK_URL": "", "SLACK_WEBHOOK_URL_FILE": "/does/not/exist"},
 		{"SLACK_SIGNING_SECRET": ""}, // the channel alone
 		{"SLACK_SIGNING_SECRET": "", "SLACK_SIGNING_SECRET_FILE": "/does/not/exist"},
+		{"SLACK_SIGNING_SECRET": "   "},
+		{"SLACK_SIGNING_SECRET": "", "SLACK_SIGNING_SECRET_FILE": blank},
+		{"SLACK_SIGNING_SECRET": "short"},
 		{"SLACK_ADMIN_CHANNEL": ""}, // the secret alone
 		{"SLACK_ADMIN_CHANNEL": "#admins"},
 		{"INVITE_LINK_PARAMETER": ""},

@@ -258,6 +258,41 @@ func TestCommandRefusesBadLinks(t *testing.T) {
 	}
 }
 
+func TestCommandNeedsItsKeyAndChannel(t *testing.T) {
+	c := &clock{testStart}
+	for name, cmd := range map[string]*InviteCommand{
+		"no key":     {AdminChannel: testChannel, Now: c.Now},
+		"no channel": {SigningSecret: []byte(testSecret), Now: c.Now},
+	} {
+		inv, store, _ := newInvites(c)
+		cmd.Invites = inv
+		// Signed with the key it has (none, for "no key")
+		body := url.Values{"command": {inviteCommand}, "text": {testLink}, "channel_id": {cmd.AdminChannel}}.Encode()
+		ts := strconv.FormatInt(c.now.Unix(), 10)
+		mac := hmac.New(sha256.New, cmd.SigningSecret)
+		mac.Write([]byte("v0:" + ts + ":" + body))
+		r := httptest.NewRequest("POST", "/slack/commands", strings.NewReader(body))
+		r.Header.Set("X-Slack-Request-Timestamp", ts)
+		r.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		cmd.ServeHTTP(w, r)
+		if w.Code != http.StatusServiceUnavailable || store.saves != 0 {
+			t.Errorf("%s: status %d, %d saves", name, w.Code, store.saves)
+		}
+	}
+}
+
+func TestCommandChecksTheCommandName(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, _ := newInvites(c)
+	body := url.Values{"command": {"/other"}, "text": {testLink}, "channel_id": {testChannel}, "team_domain": {testDomain}}.Encode()
+	w := httptest.NewRecorder()
+	newCommand(c, inv).ServeHTTP(w, signedRequest(body, c.now))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Unknown command.") || store.saves != 0 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestCommandStoreFailure(t *testing.T) {
 	c := &clock{testStart}
 	inv, store, _ := newInvites(c)

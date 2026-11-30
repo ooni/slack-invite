@@ -50,6 +50,8 @@ const (
 	webhookClientTimeout = 15 * time.Second
 	// Time allowed for requests to finish when the service stops
 	shutdownTimeout = 10 * time.Second
+	// Shortest signing secret accepted; Slack's are 32 characters
+	minSigningSecret = 16
 )
 
 // Slack channel IDs: public (C) and older private (G) channels
@@ -92,6 +94,7 @@ func main() {
 }
 
 // secretFromEnv reads the secret name, or the file name_FILE holds it in.
+// Blank secrets are refused.
 func secretFromEnv(getenv func(string) string, name string) (string, error) {
 	value, file := getenv(name), getenv(name+"_FILE")
 	switch {
@@ -102,11 +105,13 @@ func secretFromEnv(getenv func(string) string, name string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s_FILE: %w", name, err)
 		}
-		return strings.TrimSpace(string(data)), nil
-	case value == "":
-		return "", fmt.Errorf("set %s or %s_FILE", name, name)
+		value = string(data)
 	}
-	return strings.TrimSpace(value), nil
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", fmt.Errorf("set %s or %s_FILE (not blank)", name, name)
+	}
+	return value, nil
 }
 
 // fromEnv configures the server. newStore makes the store of the invite
@@ -146,6 +151,9 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 		secret, err := secretFromEnv(getenv, "SLACK_SIGNING_SECRET")
 		if err != nil {
 			return nil, "", fmt.Errorf("%w (with SLACK_ADMIN_CHANNEL)", err)
+		}
+		if len(secret) < minSigningSecret {
+			return nil, "", fmt.Errorf("SLACK_SIGNING_SECRET: shorter than %d characters; copy it from the app's Basic Information page", minSigningSecret)
 		}
 		command = &InviteCommand{SigningSecret: []byte(secret), AdminChannel: channel, Now: time.Now}
 	}

@@ -47,7 +47,20 @@ type SlackWebhook struct {
 }
 
 func (s *SlackWebhook) Notify(ctx context.Context, req Request) error {
-	body, err := json.Marshal(s.message(req))
+	return s.post(ctx, s.message(req))
+}
+
+// Remind posts text, which the service wrote, to the admin channel.
+func (s *SlackWebhook) Remind(ctx context.Context, text string) error {
+	return s.post(ctx, map[string]any{
+		"text":         escape(text),
+		"unfurl_links": false,
+		"unfurl_media": false,
+	})
+}
+
+func (s *SlackWebhook) post(ctx context.Context, msg map[string]any) error {
+	body, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}

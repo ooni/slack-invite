@@ -40,13 +40,20 @@ type Page struct {
 	Email   string
 	Note    string
 	Error   string
+	// InviteURL, when set, is the shared invite link the page gives out
+	// in place of the request form
+	InviteURL string
 }
 
-// Server takes requests to join the workspace and passes them to its admins.
+// Server gives out the workspace's invite link or, when there is none, takes
+// requests to join and passes them to its admins.
 type Server struct {
 	Notifier Notifier
 	Limiter  *Limiter
 	Page     Page
+	// Invites, when set, holds the invite link, and Command sets it
+	Invites *Invites
+	Command http.Handler
 	// ClientIPHeader, when set, is the header the reverse proxy puts the
 	// client's address in (X-Forwarded-For behind an AWS load balancer).
 	// Otherwise the connection's address is used.
@@ -58,6 +65,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("POST /{$}", s.request)
 	mux.HandleFunc("GET /health", s.healthz)
+	if s.Command != nil {
+		// Slack's servers post here; they send no Origin or Sec-Fetch-Site,
+		// so the cross-origin check below lets them through
+		mux.Handle("POST /slack/commands", s.Command)
+	}
 	mux.Handle("GET /assets/{file}", cacheFor(86400, http.FileServerFS(assets)))
 	// slackin's badge, which READMEs embed; this one has no member count
 	mux.Handle("GET /badge.svg", cacheFor(86400, http.HandlerFunc(badge)))
@@ -67,7 +79,13 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
-	s.render(w, http.StatusOK, "index.html", s.Page)
+	page := s.Page
+	if s.Invites != nil {
+		if l, active := s.Invites.Current(); active {
+			page.InviteURL = l.URL
+		}
+	}
+	s.render(w, http.StatusOK, "index.html", page)
 }
 
 func (s *Server) request(w http.ResponseWriter, r *http.Request) {

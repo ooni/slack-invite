@@ -421,25 +421,25 @@ func TestFromEnv(t *testing.T) {
 		{"SLACK_WEBHOOK_URL": hook, "RATE_LIMIT_WINDOW": "10s"},
 	}
 	for _, m := range bad {
-		if _, _, err := fromEnv(env(m)); err == nil {
+		if _, _, err := fromEnv(env(m), noStore); err == nil {
 			t.Errorf("accepted %v", m)
 		}
 	}
-	s, addr, err := fromEnv(env(map[string]string{"SLACK_WEBHOOK_URL": hook + "\n"}))
+	s, addr, err := fromEnv(env(map[string]string{"SLACK_WEBHOOK_URL": hook + "\n"}), noStore)
 	if err != nil || addr != ":3000" || s.Page.Workspace != "OONI" {
 		t.Fatalf("defaults: %v %q %+v", err, addr, s)
 	}
 	if s.Page.AskNote {
 		t.Fatal("asks for a note by default")
 	}
-	if s, _, err := fromEnv(env(map[string]string{"SLACK_WEBHOOK_URL": hook, "ASK_NOTE": "true"})); err != nil || !s.Page.AskNote {
+	if s, _, err := fromEnv(env(map[string]string{"SLACK_WEBHOOK_URL": hook, "ASK_NOTE": "true"}), noStore); err != nil || !s.Page.AskNote {
 		t.Fatalf("ASK_NOTE=true: %v", err)
 	}
 	if l := s.Limiter; l.PerClient != 3 || l.Total != 30 || l.Window != time.Hour {
 		t.Fatalf("default limits: %d %d %s", l.PerClient, l.Total, l.Window)
 	}
 	s, _, err = fromEnv(env(map[string]string{"SLACK_WEBHOOK_URL": hook,
-		"RATE_LIMIT_PER_CLIENT": "5", "RATE_LIMIT_TOTAL": "100", "RATE_LIMIT_WINDOW": "30m"}))
+		"RATE_LIMIT_PER_CLIENT": "5", "RATE_LIMIT_TOTAL": "100", "RATE_LIMIT_WINDOW": "30m"}), noStore)
 	if err != nil || s.Limiter.PerClient != 5 || s.Limiter.Total != 100 || s.Limiter.Window != 30*time.Minute {
 		t.Fatalf("limits from the environment: %v %+v", err, s.Limiter)
 	}

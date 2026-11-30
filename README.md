@@ -42,6 +42,14 @@ From the environment:
 | `RATE_LIMIT_TOTAL` | Requests allowed overall in each window (default `30`) |
 | `RATE_LIMIT_WINDOW` | The window, e.g. `1h` or `30m`, at least `1m` (default `1h`) |
 | `LISTEN_ADDR` | Address to listen on (default `:3000`; the image sets `:80`) |
+| `INVITE_LINK_PARAMETER` | AWS SSM parameter that holds the shared invite link (needs `AWS_REGION` and credentials that may read and write it) |
+| `SLACK_SIGNING_SECRET` | The Slack app's signing secret, which checks that `/invite-link` commands come from Slack |
+| `SLACK_SIGNING_SECRET_FILE` | Or a file holding it |
+| `SLACK_ADMIN_CHANNEL` | ID of the channel the link may be set from (`C0123...`) |
+
+With the last three set (all of them, or none), the page gives out the
+workspace's shared invite link while it is active, and shows the form only
+when there is none.
 
 To make the webhook: create a Slack app in the workspace, turn on Incoming
 Webhooks, and add one for the admin channel.

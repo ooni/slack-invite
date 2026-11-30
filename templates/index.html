@@ -1,6 +1,9 @@
 {{/* Layout and wording derived from slackin-extended's views/main.pug (MIT license): see NOTICE */}}
 {{template "top" .}}
 <p>Join <strong>{{.Workspace}}</strong> on Slack.</p>
+{{if .InviteURL}}
+<a class="button" href="{{.InviteURL}}" target="_top">Join</a>
+{{else}}
 <p>Ask for an invitation and we'll email you one.</p>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <form method="post" action="/">
@@ -18,5 +21,6 @@
   </div>
   <button type="submit">Request my invite</button>
 </form>
+{{end}}
 {{if .SignInURL}}<p class="signin">or <a href="{{.SignInURL}}" target="_top">sign in</a>.</p>{{end}}
 {{template "bottom" .}}

@@ -1,5 +1,7 @@
-// slack-invite takes requests to join a Slack workspace and posts them to an
-// admin channel, where an admin sends the invitation from Slack.
+// slack-invite gives out a Slack workspace's shared invite link, which admins
+// set with a slash command and are reminded to replace before it expires.
+// When there is no active link, it takes requests to join and posts them to
+// the admin channel, where an admin sends the invitation from Slack.
 //
 // Configuration, from the environment:
 //
@@ -22,8 +24,19 @@
 //	RATE_LIMIT_WINDOW       the window, e.g. 1h or 30m (default 1h)
 //	LISTEN_ADDR             address to listen on (default ":3000")
 //
-// Nothing is stored: requests go to Slack, and email and IP addresses aren't
-// logged. IP addresses are only counted, by 16-bit IDs that thousands of
+// For the invite link (all three, or none: then only the request form):
+//
+//	INVITE_LINK_PARAMETER   AWS SSM parameter that holds the link (needs
+//	                        AWS_REGION and credentials allowed to read and
+//	                        write it)
+//	SLACK_SIGNING_SECRET    the Slack app's signing secret, which checks that
+//	                        slash commands come from Slack
+//	SLACK_SIGNING_SECRET_FILE  or a file holding it
+//	SLACK_ADMIN_CHANNEL     ID of the channel the link may be set from
+//	                        (C0123...), the one the webhook posts to
+//
+// Only the invite link is stored: requests go to Slack, and email and IP
+// addresses aren't logged. IP addresses are only counted, by 16-bit IDs that thousands of
 // addresses share, made with a key thrown away at the end of each rate
 // limiting window.
 package main
@@ -37,13 +50,15 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
 
 func main() {
-	srv, addr, err := fromEnv(os.Getenv)
+	srv, addr, err := fromEnv(os.Getenv, NewSSMStore)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -61,6 +76,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go srv.Limiter.Run(ctx)
+	if srv.Invites != nil {
+		// Read the link before serving, so the page has it from the start
+		if err := srv.Invites.Refresh(ctx); err != nil {
+			log.Printf("reading the invite link: %v", err)
+		}
+		go srv.Invites.Run(ctx)
+	}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -74,21 +96,32 @@ func main() {
 	}
 }
 
-func fromEnv(getenv func(string) string) (*Server, string, error) {
-	webhook, file := getenv("SLACK_WEBHOOK_URL"), getenv("SLACK_WEBHOOK_URL_FILE")
+// secretFromEnv reads the secret name, or the file name_FILE holds it in.
+func secretFromEnv(getenv func(string) string, name string) (string, error) {
+	value, file := getenv(name), getenv(name+"_FILE")
 	switch {
-	case webhook != "" && file != "":
-		return nil, "", errors.New("set SLACK_WEBHOOK_URL or SLACK_WEBHOOK_URL_FILE, not both")
+	case value != "" && file != "":
+		return "", fmt.Errorf("set %s or %s_FILE, not both", name, name)
 	case file != "":
 		data, err := os.ReadFile(file)
 		if err != nil {
-			return nil, "", fmt.Errorf("SLACK_WEBHOOK_URL_FILE: %w", err)
+			return "", fmt.Errorf("%s_FILE: %w", name, err)
 		}
-		webhook = string(data)
-	case webhook == "":
-		return nil, "", errors.New("set SLACK_WEBHOOK_URL or SLACK_WEBHOOK_URL_FILE")
+		return strings.TrimSpace(string(data)), nil
+	case value == "":
+		return "", fmt.Errorf("set %s or %s_FILE", name, name)
 	}
-	webhook, err := ValidateWebhookURL(webhook)
+	return strings.TrimSpace(value), nil
+}
+
+// fromEnv configures the server. newStore makes the store of the invite
+// link, from the name of its SSM parameter.
+func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error)) (*Server, string, error) {
+	webhook, err := secretFromEnv(getenv, "SLACK_WEBHOOK_URL")
+	if err != nil {
+		return nil, "", err
+	}
+	webhook, err = ValidateWebhookURL(webhook)
 	if err != nil {
 		return nil, "", fmt.Errorf("the Slack webhook: %w", err)
 	}
@@ -138,14 +171,46 @@ func fromEnv(getenv func(string) string) (*Server, string, error) {
 	if addr == "" {
 		addr = ":3000"
 	}
-	return &Server{
-		Notifier: &SlackWebhook{
-			URL:       webhook,
-			Workspace: page.Workspace,
-			Client:    &http.Client{Timeout: 15 * time.Second},
-		},
+	slack := &SlackWebhook{
+		URL:       webhook,
+		Workspace: page.Workspace,
+		Client:    &http.Client{Timeout: 15 * time.Second},
+	}
+	srv := &Server{
+		Notifier:       slack,
 		Limiter:        limiter,
 		Page:           page,
 		ClientIPHeader: getenv("CLIENT_IP_HEADER"),
-	}, addr, nil
+	}
+
+	parameter, channel := getenv("INVITE_LINK_PARAMETER"), getenv("SLACK_ADMIN_CHANNEL")
+	secretSet := getenv("SLACK_SIGNING_SECRET") != "" || getenv("SLACK_SIGNING_SECRET_FILE") != ""
+	if parameter == "" && channel == "" && !secretSet {
+		return srv, addr, nil
+	}
+	if parameter == "" || channel == "" || !secretSet {
+		return nil, "", errors.New("for the invite link, set INVITE_LINK_PARAMETER, SLACK_ADMIN_CHANNEL and SLACK_SIGNING_SECRET together")
+	}
+	if !slackChannelID.MatchString(channel) {
+		return nil, "", fmt.Errorf("SLACK_ADMIN_CHANNEL: %q is not a channel ID like C0123ABCD", channel)
+	}
+	secret, err := secretFromEnv(getenv, "SLACK_SIGNING_SECRET")
+	if err != nil {
+		return nil, "", err
+	}
+	store, err := newStore(parameter)
+	if err != nil {
+		return nil, "", fmt.Errorf("INVITE_LINK_PARAMETER: %w", err)
+	}
+	srv.Invites = &Invites{Store: store, Reminder: slack, Workspace: page.Workspace, Now: time.Now}
+	srv.Command = &InviteCommand{
+		SigningSecret: []byte(secret),
+		AdminChannel:  channel,
+		Invites:       srv.Invites,
+		Now:           time.Now,
+	}
+	return srv, addr, nil
 }
+
+// Slack channel IDs: public (C) and older private (G) channels
+var slackChannelID = regexp.MustCompile(`^[CG][A-Z0-9]+$`)

@@ -84,8 +84,8 @@ type Invites struct {
 	Domain string
 	Now    func() time.Time
 
-	// write serializes the store's reads and writes, so a reminder or a
-	// refresh can't put back a link an admin just replaced
+	// write serializes this instance's reads and writes of the store, so a
+	// reminder or a refresh can't put back a link an admin just replaced
 	write sync.Mutex
 	mu    sync.Mutex
 	link  InviteLink
@@ -105,19 +105,28 @@ func (inv *Invites) Refresh(ctx context.Context) error {
 	defer inv.write.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, inviteStoreTimeout)
 	defer cancel()
-	l, err := inv.Store.Load(ctx)
+	l, err := inv.load(ctx)
 	if err != nil {
 		return err
-	}
-	if l.URL != "" && inv.Domain != "" {
-		if _, err := ParseInviteURL(l.URL, inv.Domain); err != nil {
-			return fmt.Errorf("the stored invite link: %w", err)
-		}
 	}
 	inv.mu.Lock()
 	inv.link = l
 	inv.mu.Unlock()
 	return nil
+}
+
+// load reads the link from the store and checks its workspace.
+func (inv *Invites) load(ctx context.Context) (InviteLink, error) {
+	l, err := inv.Store.Load(ctx)
+	if err != nil {
+		return InviteLink{}, err
+	}
+	if l.URL != "" && inv.Domain != "" {
+		if _, err := ParseInviteURL(l.URL, inv.Domain); err != nil {
+			return InviteLink{}, fmt.Errorf("the stored invite link: %w", err)
+		}
+	}
+	return l, nil
 }
 
 // Set stores a new link, set now by user.
@@ -140,10 +149,7 @@ func (inv *Invites) Run(ctx context.Context) {
 	tick := time.NewTicker(inviteRefreshInterval)
 	defer tick.Stop()
 	for {
-		if err := inv.Refresh(ctx); err != nil {
-			log.Printf("reading the invite link: %v", err)
-		}
-		inv.remind(ctx)
+		inv.tick(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -152,12 +158,21 @@ func (inv *Invites) Run(ctx context.Context) {
 	}
 }
 
+// tick reads the link, then sends the reminder that is due, if any. When
+// the link can't be read, no reminder is sent: the copy in memory may be
+// out of date.
+func (inv *Invites) tick(ctx context.Context) {
+	if err := inv.Refresh(ctx); err != nil {
+		log.Printf("reading the invite link: %v", err)
+		return
+	}
+	inv.remind(ctx)
+}
+
 // remind sends the latest reminder that is due and not sent yet, and records
 // it in the store. After downtime, reminders that were missed and are no
 // longer the latest are skipped.
 func (inv *Invites) remind(ctx context.Context) {
-	inv.write.Lock()
-	defer inv.write.Unlock()
 	inv.mu.Lock()
 	l := inv.link
 	inv.mu.Unlock()
@@ -174,19 +189,32 @@ func (inv *Invites) remind(ctx context.Context) {
 	if due <= l.Reminders {
 		return
 	}
+	// Posted without holding write, so setting a link never waits for Slack
 	if err := inv.Reminder.Remind(ctx, inv.reminderText(l, now)); err != nil {
 		log.Printf("reminding the admins of the invite link: %v", err)
 		return
 	}
-	l.Reminders = due
-	saveCtx, cancel := context.WithTimeout(ctx, inviteStoreTimeout)
+
+	// Record the reminder on the link as stored now: an admin, or another
+	// instance of the service, may have replaced it meanwhile, and writing
+	// back the copy reminded of would undo that
+	inv.write.Lock()
+	defer inv.write.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, inviteStoreTimeout)
 	defer cancel()
-	if err := inv.Store.Save(saveCtx, l); err != nil {
-		// The reminder may be sent again
-		log.Printf("recording the invite link's reminder: %v", err)
+	cur, err := inv.load(ctx)
+	if err != nil {
+		log.Printf("recording the invite link's reminder (it may be sent again): %v", err)
+		return
+	}
+	if cur.URL == l.URL && cur.SetAt.Equal(l.SetAt) && cur.Reminders < due {
+		cur.Reminders = due
+		if err := inv.Store.Save(ctx, cur); err != nil {
+			log.Printf("recording the invite link's reminder (it may be sent again): %v", err)
+		}
 	}
 	inv.mu.Lock()
-	inv.link = l
+	inv.link = cur
 	inv.mu.Unlock()
 }
 

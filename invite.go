@@ -79,7 +79,10 @@ type Invites struct {
 	Store     LinkStore
 	Reminder  Reminder
 	Workspace string
-	Now       func() time.Time
+	// Domain, if set, is the workspace's Slack domain (<domain>.slack.com):
+	// links of other workspaces are refused, wherever they come from
+	Domain string
+	Now    func() time.Time
 
 	// write serializes the store's reads and writes, so a reminder or a
 	// refresh can't put back a link an admin just replaced
@@ -105,6 +108,11 @@ func (inv *Invites) Refresh(ctx context.Context) error {
 	l, err := inv.Store.Load(ctx)
 	if err != nil {
 		return err
+	}
+	if l.URL != "" && inv.Domain != "" {
+		if _, err := ParseInviteURL(l.URL, inv.Domain); err != nil {
+			return fmt.Errorf("the stored invite link: %w", err)
+		}
 	}
 	inv.mu.Lock()
 	inv.link = l
@@ -216,8 +224,8 @@ func ParseInviteURL(text, teamDomain string) (string, error) {
 		return "", errors.New("send just the link")
 	}
 	u, err := url.Parse(text)
-	if err != nil || u.Scheme != "https" || u.Host != "join.slack.com" || u.User != nil ||
-		u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" {
+	if err != nil || u.Scheme != "https" || u.Host != "join.slack.com" || u.User != nil || u.Opaque != "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
 		return "", errors.New("that isn't a https://join.slack.com/ invite link")
 	}
 	parts := strings.Split(u.Path, "/")

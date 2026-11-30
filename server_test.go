@@ -183,6 +183,10 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("slash command without its settings: status %d", w.Code)
 	}
 
+	s, _, err = fromEnv(env(good(map[string]string{"SLACK_SIGNIN_URL": "https://openobservatory.slack.com/"})), store)
+	if err != nil || s.Invites.Domain != "openobservatory" {
+		t.Fatalf("domain from SLACK_SIGNIN_URL: %v", err)
+	}
 	s, _, err = fromEnv(env(good(map[string]string{"SLACK_ADMIN_USERS": "U0ADA, U0BOB"})), store)
 	if err != nil || !s.Command.(*InviteCommand).AdminUsers["U0BOB"] || len(s.Command.(*InviteCommand).AdminUsers) != 2 {
 		t.Fatalf("SLACK_ADMIN_USERS: %v", err)
@@ -203,6 +207,8 @@ func TestFromEnv(t *testing.T) {
 		{"SLACK_ADMIN_CHANNEL": "#admins"},
 		{"INVITE_LINK_PARAMETER": ""},
 		{"SLACK_SIGNIN_URL": "javascript:alert(1)"},
+		{"SLACK_SIGNIN_URL": "https://example.org/"},
+		{"SLACK_SIGNIN_URL": "https://evil.example/.slack.com"},
 	}
 	for _, m := range bad {
 		if _, _, err := fromEnv(env(good(m)), store); err == nil {

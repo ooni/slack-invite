@@ -24,7 +24,8 @@
 //	WORKSPACE_NAME          shown on the page and in reminders (default "OONI")
 //	CONTACT_EMAIL           shown for people who have trouble joining
 //	SLACK_SIGNIN_URL        the workspace's URL, linked for members to sign in
-//	                        (https://<workspace>.slack.com/)
+//	                        (https://<workspace>.slack.com/); invite links of
+//	                        other workspaces are then refused
 //	LISTEN_ADDR             address to listen on (default ":3000")
 //
 // Only the invite link is stored. Visitors give the service nothing, and
@@ -53,6 +54,8 @@ const (
 	webhookClientTimeout = 15 * time.Second
 	// Time allowed for requests to finish when the service stops
 	shutdownTimeout = 10 * time.Second
+	// Workspaces' URLs are https://<domain>.slack.com/
+	slackDomainSuffix = ".slack.com"
 	// Shortest signing secret accepted; Slack's are 32 characters
 	minSigningSecret = 16
 )
@@ -172,10 +175,15 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 	}
 
 	page := Page{Workspace: getenv("WORKSPACE_NAME"), ContactEmail: getenv("CONTACT_EMAIL")}
+	var domain string
 	if signIn := getenv("SLACK_SIGNIN_URL"); signIn != "" {
 		u, err := url.Parse(signIn)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return nil, "", errors.New("SLACK_SIGNIN_URL must be an https URL")
+		var ok bool
+		if err == nil && u.Scheme == "https" && u.Port() == "" {
+			domain, ok = strings.CutSuffix(u.Hostname(), slackDomainSuffix)
+		}
+		if !ok || !inviteDomain.MatchString(domain) {
+			return nil, "", errors.New("SLACK_SIGNIN_URL must be the workspace's URL, https://<workspace>.slack.com/")
 		}
 		page.SignInURL = u.String()
 	}
@@ -187,7 +195,7 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 		addr = defaultListenAddr
 	}
 
-	invites := &Invites{Store: store, Reminder: reminder, Workspace: page.Workspace, Now: time.Now}
+	invites := &Invites{Store: store, Reminder: reminder, Workspace: page.Workspace, Domain: domain, Now: time.Now}
 	srv := &Server{Page: page, Invites: invites}
 	if command != nil {
 		command.Invites = invites

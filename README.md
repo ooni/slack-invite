@@ -30,7 +30,8 @@ than 5 minutes from now, so a captured one can't be replayed.
 The link is kept in an SSM parameter, as JSON with when it was set, by
 whom (a Slack user ID) and which reminders were sent, so a restarted
 service finds it and doesn't remind again. A bare link put in the parameter
-by hand also works, counted from when the parameter was last modified.
+by hand also works, counted from when the parameter was last modified (as
+is JSON without `set_at`).
 
 Visitors give the service nothing, and nothing about them is logged. Anyone
 who has the link can join, and pass it on, until it expires.
@@ -50,7 +51,7 @@ From the environment:
 | `SLACK_WEBHOOK_URL_FILE` | Or a file holding it |
 | `WORKSPACE_NAME` | Shown on the page and in reminders (default `OONI`) |
 | `CONTACT_EMAIL` | Shown for people who have trouble joining |
-| `SLACK_SIGNIN_URL` | The workspace's URL (`https://<workspace>.slack.com/`), linked for members to sign in |
+| `SLACK_SIGNIN_URL` | The workspace's URL (`https://<workspace>.slack.com/`), linked for members to sign in. Invite links of other workspaces are then refused, from the command and from the parameter |
 | `LISTEN_ADDR` | Address to listen on (default `:3000`; the image sets `:80`) |
 
 Without the Slack settings, set the link in the parameter by hand; the 30

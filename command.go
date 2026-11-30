@@ -91,7 +91,11 @@ func (c *InviteCommand) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, replyEphemeral, "Denied.")
 		return
 	}
-	link, err := ParseInviteURL(text, form.Get("team_domain"))
+	domain := c.Invites.Domain
+	if domain == "" {
+		domain = form.Get("team_domain")
+	}
+	link, err := ParseInviteURL(text, domain)
 	if err != nil {
 		reply(w, replyEphemeral, escape(fmt.Sprintf("Not set: %v.", err)))
 		return

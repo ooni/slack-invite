@@ -141,6 +141,7 @@ func TestParseInviteURL(t *testing.T) {
 		"https://join.slack.com:8443/t/openobservatory/shared_invite/zt-1",
 		"https://join.slack.com/t/openobservatory/shared_invite/zt-1?x=1",
 		"https://join.slack.com/t/openobservatory/shared_invite/zt-1#x",
+		"https://join.slack.com/t/openobservatory/shared_invite/zt-1?",
 		"https://join.slack.com/t/openobservatory/shared_invite/",
 		"https://join.slack.com/t/openobservatory/shared_invite/zt-1/more",
 		"https://join.slack.com/t/openobservatory/other/zt-1",
@@ -168,6 +169,11 @@ func TestParseStoredLink(t *testing.T) {
 	l, err = parseStoredLink(string(stored), modified)
 	if err != nil || l.URL != testLink || !l.SetAt.Equal(testStart) || l.Reminders != 2 {
 		t.Fatalf("JSON: %+v %v", l, err)
+	}
+	// JSON written by hand without set_at
+	l, err = parseStoredLink(`{"url":"`+testLink+`"}`, modified)
+	if err != nil || !l.SetAt.Equal(modified) {
+		t.Fatalf("no set_at: %+v %v", l, err)
 	}
 	if l, err := parseStoredLink("{}", modified); err != nil || l.URL != "" {
 		t.Fatalf("no link yet: %+v %v", l, err)
@@ -233,6 +239,25 @@ func TestCommandAdminUsers(t *testing.T) {
 	// The list doesn't widen the channel check
 	if _, got := command(t, cmd, c, "C0OTHER", testLink); got["text"] != "Denied." {
 		t.Fatalf("on the list, other channel: %v", got)
+	}
+}
+
+func TestConfiguredDomainWins(t *testing.T) {
+	c := &clock{testStart}
+	inv, store, _ := newInvites(c)
+	inv.Domain = "anotherworkspace"
+	// The request's team_domain (testDomain) doesn't widen the check
+	_, got := command(t, newCommand(c, inv), c, testChannel, testLink)
+	if !strings.HasPrefix(got["text"], "Not set: ") || store.saves != 0 {
+		t.Fatalf("%v", got)
+	}
+	// A stored link of another workspace isn't given out
+	store.Save(context.Background(), InviteLink{URL: testLink, SetAt: testStart})
+	if err := inv.Refresh(context.Background()); err == nil {
+		t.Fatal("refreshed with another workspace's link")
+	}
+	if _, active := inv.Current(); active {
+		t.Fatal("gives out another workspace's link")
 	}
 }
 

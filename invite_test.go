@@ -61,8 +61,6 @@ func (f *fakeStore) Save(ctx context.Context, l InviteLink) error {
 	return nil
 }
 
-func noStore(string) (LinkStore, error) { return &fakeStore{}, nil }
-
 // fakeReminder records reminders instead of posting them.
 type fakeReminder struct {
 	texts []string
@@ -332,7 +330,7 @@ func TestReminders(t *testing.T) {
 		{expires.Add(-4 * day), ""}, // sent once
 		{expires.Add(-day), "expires in 1 day, on 2026-12-31"},
 		{expires.Add(-time.Minute), ""},
-		{expires, "has expired, so the join page shows the request form"},
+		{expires, "has expired, so the join page has no link to give out"},
 		{expires.Add(10 * day), ""},
 	}
 	for _, s := range steps {
@@ -408,18 +406,18 @@ func TestNewLinkStartsItsOwnReminders(t *testing.T) {
 
 func TestPageGivesOutTheActiveLink(t *testing.T) {
 	c := &clock{testStart}
-	inv, _, _ := newInvites(c)
-	s := newServer(&fakeNotifier{})
-	s.Invites = inv
-	s.Command = newCommand(c, inv)
+	s := newServer(c)
 	get := func() string {
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("the page may be cached with an old link")
+		}
 		return w.Body.String()
 	}
-	form := `<form method="post" action="/">`
-	if body := get(); !strings.Contains(body, form) {
-		t.Fatalf("no link: no form\n%s", body)
+	noLink := "There's no invite link right now."
+	if body := get(); !strings.Contains(body, noLink) {
+		t.Fatalf("no link:\n%s", body)
 	}
 
 	// Through the server's routes, as Slack posts it
@@ -427,59 +425,12 @@ func TestPageGivesOutTheActiveLink(t *testing.T) {
 		t.Fatalf("command through the server: %d", code)
 	}
 	body := get()
-	if !strings.Contains(body, `<a class="button" href="`+testLink+`"`) || strings.Contains(body, form) {
+	if !strings.Contains(body, `<a class="button" href="`+testLink+`"`) || strings.Contains(body, noLink) {
 		t.Fatalf("active link:\n%s", body)
 	}
 
 	c.now = testStart.Add(inviteLinkLifetime)
-	if body := get(); strings.Contains(body, testLink) || !strings.Contains(body, form) {
+	if body := get(); strings.Contains(body, testLink) || !strings.Contains(body, noLink) {
 		t.Fatalf("expired link:\n%s", body)
-	}
-}
-
-func TestFromEnvInviteLink(t *testing.T) {
-	env := func(m map[string]string) func(string) string {
-		return func(k string) string { return m[k] }
-	}
-	base := func(extra map[string]string) map[string]string {
-		m := map[string]string{"SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/T000/B000/XXXX"}
-		for k, v := range extra {
-			m[k] = v
-		}
-		return m
-	}
-	all := map[string]string{
-		"INVITE_LINK_PARAMETER": "/oonidevops/slack_invite/invite_link",
-		"SLACK_SIGNING_SECRET":  testSecret,
-		"SLACK_ADMIN_CHANNEL":   testChannel,
-	}
-	var gotName string
-	store := func(name string) (LinkStore, error) { gotName = name; return &fakeStore{}, nil }
-
-	s, _, err := fromEnv(env(base(nil)), store)
-	if err != nil || s.Invites != nil || s.Command != nil {
-		t.Fatalf("off by default: %v %+v", err, s)
-	}
-	s, _, err = fromEnv(env(base(all)), store)
-	if err != nil || s.Invites == nil || s.Command == nil || gotName != all["INVITE_LINK_PARAMETER"] {
-		t.Fatalf("on: %v %+v %q", err, s, gotName)
-	}
-	for _, drop := range []string{"INVITE_LINK_PARAMETER", "SLACK_SIGNING_SECRET", "SLACK_ADMIN_CHANNEL"} {
-		m := base(all)
-		delete(m, drop)
-		if _, _, err := fromEnv(env(m), store); err == nil {
-			t.Errorf("accepted without %s", drop)
-		}
-	}
-	for k, v := range map[string]string{"SLACK_ADMIN_CHANNEL": "#admins", "SLACK_SIGNING_SECRET_FILE": "/does/not/exist"} {
-		m := base(all)
-		m[k] = v
-		if _, _, err := fromEnv(env(m), store); err == nil {
-			t.Errorf("accepted %s=%s", k, v)
-		}
-	}
-	failing := func(string) (LinkStore, error) { return nil, errors.New("set AWS_REGION") }
-	if _, _, err := fromEnv(env(base(all)), failing); err == nil {
-		t.Error("accepted a store that can't be made")
 	}
 }

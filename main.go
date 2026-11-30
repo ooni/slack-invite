@@ -1,30 +1,8 @@
-// slack-invite gives out a Slack workspace's shared invite link, which admins
-// set with a slash command and are reminded to replace before it expires.
-// When there is no active link, it takes requests to join and posts them to
-// the admin channel, where an admin sends the invitation from Slack.
+// slack-invite gives out a Slack workspace's shared invite link. Admins set
+// the link with a slash command, and the service reminds them in their
+// channel to replace it before it expires.
 //
 // Configuration, from the environment:
-//
-//	SLACK_WEBHOOK_URL       incoming webhook of the admin channel
-//	                        (https://hooks.slack.com/services/...)
-//	SLACK_WEBHOOK_URL_FILE  or a file holding it
-//	WORKSPACE_NAME          shown on the page and in requests (default "OONI")
-//	CONTACT_EMAIL           shown as a fallback for people who can't use the form
-//	SLACK_SIGNIN_URL        the workspace's URL, linked for members to sign in
-//	                        (https://<workspace>.slack.com/)
-//	ASK_NOTE                true to ask what brings people to the workspace and
-//	                        pass it on with their email address (default false:
-//	                        only the email address is asked for)
-//	CLIENT_IP_HEADER        header the load balancer puts the client's address
-//	                        in, e.g. X-Forwarded-For (its last address is used);
-//	                        only for rate limiting
-//	RATE_LIMIT_PER_CLIENT   requests allowed per IPv4 address or IPv6 /64 in each
-//	                        window (default 3)
-//	RATE_LIMIT_TOTAL        requests allowed overall in each window (default 30)
-//	RATE_LIMIT_WINDOW       the window, e.g. 1h or 30m (default 1h)
-//	LISTEN_ADDR             address to listen on (default ":3000")
-//
-// For the invite link (all three, or none: then only the request form):
 //
 //	INVITE_LINK_PARAMETER   AWS SSM parameter that holds the link (needs
 //	                        AWS_REGION and credentials allowed to read and
@@ -33,12 +11,18 @@
 //	                        slash commands come from Slack
 //	SLACK_SIGNING_SECRET_FILE  or a file holding it
 //	SLACK_ADMIN_CHANNEL     ID of the channel the link may be set from
-//	                        (C0123...), the one the webhook posts to
+//	                        (C0123...)
+//	SLACK_WEBHOOK_URL       incoming webhook the reminders are posted to, in
+//	                        the admin channel (https://hooks.slack.com/services/...)
+//	SLACK_WEBHOOK_URL_FILE  or a file holding it
+//	WORKSPACE_NAME          shown on the page and in reminders (default "OONI")
+//	CONTACT_EMAIL           shown for people who have trouble joining
+//	SLACK_SIGNIN_URL        the workspace's URL, linked for members to sign in
+//	                        (https://<workspace>.slack.com/)
+//	LISTEN_ADDR             address to listen on (default ":3000")
 //
-// Only the invite link is stored: requests go to Slack, and email and IP
-// addresses aren't logged. IP addresses are only counted, by 16-bit IDs that thousands of
-// addresses share, made with a key thrown away at the end of each rate
-// limiting window.
+// Only the invite link is stored. Visitors give the service nothing, and
+// nothing about them is logged.
 package main
 
 import (
@@ -51,11 +35,22 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
+
+const (
+	defaultWorkspace  = "OONI"
+	defaultListenAddr = ":3000"
+	// The webhook client's limit for one post
+	webhookClientTimeout = 15 * time.Second
+	// Time allowed for requests to finish when the service stops
+	shutdownTimeout = 10 * time.Second
+)
+
+// Slack channel IDs: public (C) and older private (G) channels
+var slackChannelID = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
 
 func main() {
 	srv, addr, err := fromEnv(os.Getenv, NewSSMStore)
@@ -75,17 +70,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	go srv.Limiter.Run(ctx)
-	if srv.Invites != nil {
-		// Read the link before serving, so the page has it from the start
-		if err := srv.Invites.Refresh(ctx); err != nil {
-			log.Printf("reading the invite link: %v", err)
-		}
-		go srv.Invites.Run(ctx)
+	// Read the link before serving, so the page has it from the start
+	if err := srv.Invites.Refresh(ctx); err != nil {
+		log.Printf("reading the invite link: %v", err)
 	}
+	go srv.Invites.Run(ctx)
 	go func() {
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		httpServer.Shutdown(shutdown)
 	}()
@@ -125,6 +117,22 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 	if err != nil {
 		return nil, "", fmt.Errorf("the Slack webhook: %w", err)
 	}
+	secret, err := secretFromEnv(getenv, "SLACK_SIGNING_SECRET")
+	if err != nil {
+		return nil, "", err
+	}
+	channel := getenv("SLACK_ADMIN_CHANNEL")
+	if !slackChannelID.MatchString(channel) {
+		return nil, "", fmt.Errorf("SLACK_ADMIN_CHANNEL: %q is not a channel ID like C0123ABCD", channel)
+	}
+	parameter := getenv("INVITE_LINK_PARAMETER")
+	if parameter == "" {
+		return nil, "", errors.New("set INVITE_LINK_PARAMETER")
+	}
+	store, err := newStore(parameter)
+	if err != nil {
+		return nil, "", fmt.Errorf("INVITE_LINK_PARAMETER: %w", err)
+	}
 
 	page := Page{Workspace: getenv("WORKSPACE_NAME"), ContactEmail: getenv("CONTACT_EMAIL")}
 	if signIn := getenv("SLACK_SIGNIN_URL"); signIn != "" {
@@ -135,82 +143,27 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 		page.SignInURL = u.String()
 	}
 	if page.Workspace == "" {
-		page.Workspace = "OONI"
+		page.Workspace = defaultWorkspace
 	}
-	if v := getenv("ASK_NOTE"); v != "" {
-		ask, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, "", fmt.Errorf("ASK_NOTE: %q is not true or false", v)
-		}
-		page.AskNote = ask
-	}
-	// A few requests per person, and few enough overall that a flood can't
-	// bury the admin channel
-	limiter := &Limiter{PerClient: 3, Total: 30, Window: time.Hour, Now: time.Now}
-	for name, n := range map[string]*int{
-		"RATE_LIMIT_PER_CLIENT": &limiter.PerClient,
-		"RATE_LIMIT_TOTAL":      &limiter.Total,
-	} {
-		if v := getenv(name); v != "" {
-			i, err := strconv.Atoi(v)
-			if err != nil || i < 1 {
-				return nil, "", fmt.Errorf("%s: %q is not a whole number above 0", name, v)
-			}
-			*n = i
-		}
-	}
-	if v := getenv("RATE_LIMIT_WINDOW"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d < time.Minute {
-			return nil, "", fmt.Errorf("RATE_LIMIT_WINDOW: %q is not a duration of at least 1m, like 1h", v)
-		}
-		limiter.Window = d
-	}
-
 	addr := getenv("LISTEN_ADDR")
 	if addr == "" {
-		addr = ":3000"
+		addr = defaultListenAddr
 	}
-	slack := &SlackWebhook{
-		URL:       webhook,
+
+	invites := &Invites{
+		Store:     store,
+		Reminder:  &SlackWebhook{URL: webhook, Client: &http.Client{Timeout: webhookClientTimeout}},
 		Workspace: page.Workspace,
-		Client:    &http.Client{Timeout: 15 * time.Second},
+		Now:       time.Now,
 	}
-	srv := &Server{
-		Notifier:       slack,
-		Limiter:        limiter,
-		Page:           page,
-		ClientIPHeader: getenv("CLIENT_IP_HEADER"),
-	}
-
-	parameter, channel := getenv("INVITE_LINK_PARAMETER"), getenv("SLACK_ADMIN_CHANNEL")
-	secretSet := getenv("SLACK_SIGNING_SECRET") != "" || getenv("SLACK_SIGNING_SECRET_FILE") != ""
-	if parameter == "" && channel == "" && !secretSet {
-		return srv, addr, nil
-	}
-	if parameter == "" || channel == "" || !secretSet {
-		return nil, "", errors.New("for the invite link, set INVITE_LINK_PARAMETER, SLACK_ADMIN_CHANNEL and SLACK_SIGNING_SECRET together")
-	}
-	if !slackChannelID.MatchString(channel) {
-		return nil, "", fmt.Errorf("SLACK_ADMIN_CHANNEL: %q is not a channel ID like C0123ABCD", channel)
-	}
-	secret, err := secretFromEnv(getenv, "SLACK_SIGNING_SECRET")
-	if err != nil {
-		return nil, "", err
-	}
-	store, err := newStore(parameter)
-	if err != nil {
-		return nil, "", fmt.Errorf("INVITE_LINK_PARAMETER: %w", err)
-	}
-	srv.Invites = &Invites{Store: store, Reminder: slack, Workspace: page.Workspace, Now: time.Now}
-	srv.Command = &InviteCommand{
-		SigningSecret: []byte(secret),
-		AdminChannel:  channel,
-		Invites:       srv.Invites,
-		Now:           time.Now,
-	}
-	return srv, addr, nil
+	return &Server{
+		Page:    page,
+		Invites: invites,
+		Command: &InviteCommand{
+			SigningSecret: []byte(secret),
+			AdminChannel:  channel,
+			Invites:       invites,
+			Now:           time.Now,
+		},
+	}, addr, nil
 }
-
-// Slack channel IDs: public (C) and older private (G) channels
-var slackChannelID = regexp.MustCompile(`^[CG][A-Z0-9]+$`)

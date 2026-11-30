@@ -12,10 +12,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# No AWS credentials: the link can't be read, and the page says there is none.
 # The sysctl is Docker's default with its own network; set it for podman too
 docker run -d --name "$NAME" -p "127.0.0.1:$PORT:80" \
     --sysctl net.ipv4.ip_unprivileged_port_start=0 \
     -e SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T000/B000/SMOKETEST \
+    -e SLACK_SIGNING_SECRET=smoketest -e SLACK_ADMIN_CHANNEL=C0SMOKETEST \
+    -e INVITE_LINK_PARAMETER=/smoketest/invite_link -e AWS_REGION=us-east-1 \
+    -e AWS_EC2_METADATA_DISABLED=true \
     "$IMAGE"
 
 for path in /health /; do

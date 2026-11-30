@@ -186,7 +186,7 @@ func (inv *Invites) reminderText(l InviteLink, now time.Time) string {
 	howTo := fmt.Sprintf("Make a new one in Slack (click the workspace name, then Invite people to %s, then Copy invite link) and set it here with `%s <link>`.",
 		inv.Workspace, inviteCommand)
 	if !now.Before(l.Expires()) {
-		return fmt.Sprintf("The invite link to %s's Slack has expired, so the join page shows the request form instead. %s",
+		return fmt.Sprintf("The invite link to %s's Slack has expired, so the join page has no link to give out. %s",
 			inv.Workspace, howTo)
 	}
 	return fmt.Sprintf("The invite link to %s's Slack expires in %s, on %s. %s",

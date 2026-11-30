@@ -6,14 +6,17 @@
 //
 //	INVITE_LINK_PARAMETER   AWS SSM parameter that holds the link (needs
 //	                        AWS_REGION and credentials allowed to read and
-//	                        write it)
+//	                        write it); required
 //	SLACK_SIGNING_SECRET    the Slack app's signing secret, which checks that
 //	                        slash commands come from Slack
 //	SLACK_SIGNING_SECRET_FILE  or a file holding it
 //	SLACK_ADMIN_CHANNEL     ID of the channel the link may be set from
-//	                        (C0123...)
+//	                        (C0123...); with the signing secret, turns on the
+//	                        slash command, otherwise the link is set in the
+//	                        parameter by hand
 //	SLACK_WEBHOOK_URL       incoming webhook the reminders are posted to, in
-//	                        the admin channel (https://hooks.slack.com/services/...)
+//	                        the admin channel (https://hooks.slack.com/services/...);
+//	                        without it, reminders only go to the log
 //	SLACK_WEBHOOK_URL_FILE  or a file holding it
 //	WORKSPACE_NAME          shown on the page and in reminders (default "OONI")
 //	CONTACT_EMAIL           shown for people who have trouble joining
@@ -109,22 +112,6 @@ func secretFromEnv(getenv func(string) string, name string) (string, error) {
 // fromEnv configures the server. newStore makes the store of the invite
 // link, from the name of its SSM parameter.
 func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error)) (*Server, string, error) {
-	webhook, err := secretFromEnv(getenv, "SLACK_WEBHOOK_URL")
-	if err != nil {
-		return nil, "", err
-	}
-	webhook, err = ValidateWebhookURL(webhook)
-	if err != nil {
-		return nil, "", fmt.Errorf("the Slack webhook: %w", err)
-	}
-	secret, err := secretFromEnv(getenv, "SLACK_SIGNING_SECRET")
-	if err != nil {
-		return nil, "", err
-	}
-	channel := getenv("SLACK_ADMIN_CHANNEL")
-	if !slackChannelID.MatchString(channel) {
-		return nil, "", fmt.Errorf("SLACK_ADMIN_CHANNEL: %q is not a channel ID like C0123ABCD", channel)
-	}
 	parameter := getenv("INVITE_LINK_PARAMETER")
 	if parameter == "" {
 		return nil, "", errors.New("set INVITE_LINK_PARAMETER")
@@ -132,6 +119,35 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 	store, err := newStore(parameter)
 	if err != nil {
 		return nil, "", fmt.Errorf("INVITE_LINK_PARAMETER: %w", err)
+	}
+
+	// Without the webhook, reminders only go to the log
+	var reminder Reminder = logReminder{}
+	if getenv("SLACK_WEBHOOK_URL") != "" || getenv("SLACK_WEBHOOK_URL_FILE") != "" {
+		webhook, err := secretFromEnv(getenv, "SLACK_WEBHOOK_URL")
+		if err != nil {
+			return nil, "", err
+		}
+		webhook, err = ValidateWebhookURL(webhook)
+		if err != nil {
+			return nil, "", fmt.Errorf("the Slack webhook: %w", err)
+		}
+		reminder = &SlackWebhook{URL: webhook, Client: &http.Client{Timeout: webhookClientTimeout}}
+	}
+
+	// Without the slash command, the link is set in the parameter by hand
+	var command *InviteCommand
+	channel := getenv("SLACK_ADMIN_CHANNEL")
+	secretSet := getenv("SLACK_SIGNING_SECRET") != "" || getenv("SLACK_SIGNING_SECRET_FILE") != ""
+	if channel != "" || secretSet {
+		if !slackChannelID.MatchString(channel) {
+			return nil, "", fmt.Errorf("SLACK_ADMIN_CHANNEL: %q is not a channel ID like C0123ABCD (set it with SLACK_SIGNING_SECRET)", channel)
+		}
+		secret, err := secretFromEnv(getenv, "SLACK_SIGNING_SECRET")
+		if err != nil {
+			return nil, "", fmt.Errorf("%w (with SLACK_ADMIN_CHANNEL)", err)
+		}
+		command = &InviteCommand{SigningSecret: []byte(secret), AdminChannel: channel, Now: time.Now}
 	}
 
 	page := Page{Workspace: getenv("WORKSPACE_NAME"), ContactEmail: getenv("CONTACT_EMAIL")}
@@ -150,20 +166,11 @@ func fromEnv(getenv func(string) string, newStore func(string) (LinkStore, error
 		addr = defaultListenAddr
 	}
 
-	invites := &Invites{
-		Store:     store,
-		Reminder:  &SlackWebhook{URL: webhook, Client: &http.Client{Timeout: webhookClientTimeout}},
-		Workspace: page.Workspace,
-		Now:       time.Now,
+	invites := &Invites{Store: store, Reminder: reminder, Workspace: page.Workspace, Now: time.Now}
+	srv := &Server{Page: page, Invites: invites}
+	if command != nil {
+		command.Invites = invites
+		srv.Command = command
 	}
-	return &Server{
-		Page:    page,
-		Invites: invites,
-		Command: &InviteCommand{
-			SigningSecret: []byte(secret),
-			AdminChannel:  channel,
-			Invites:       invites,
-			Now:           time.Now,
-		},
-	}, addr, nil
+	return srv, addr, nil
 }

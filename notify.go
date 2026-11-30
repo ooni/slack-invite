@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,6 +69,14 @@ func (s *SlackWebhook) Remind(ctx context.Context, text string) error {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
 		return fmt.Errorf("Slack answered %d: %s", resp.StatusCode, msg)
 	}
+	return nil
+}
+
+// logReminder writes reminders to the log, for when there is no webhook.
+type logReminder struct{}
+
+func (logReminder) Remind(ctx context.Context, text string) error {
+	log.Printf("reminder (no Slack webhook set): %s", text)
 	return nil
 }
 

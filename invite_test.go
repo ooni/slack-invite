@@ -169,6 +169,9 @@ func TestParseStoredLink(t *testing.T) {
 	if err != nil || l.URL != testLink || !l.SetAt.Equal(testStart) || l.Reminders != 2 {
 		t.Fatalf("JSON: %+v %v", l, err)
 	}
+	if l, err := parseStoredLink("{}", modified); err != nil || l.URL != "" {
+		t.Fatalf("no link yet: %+v %v", l, err)
+	}
 	for _, bad := range []string{"", "nonsense", "https://evil.example/", `{"url":"https://evil.example/"}`} {
 		if l, err := parseStoredLink(bad, modified); err == nil {
 			t.Errorf("accepted %q as %+v", bad, l)

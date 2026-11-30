@@ -30,7 +30,7 @@ type Page struct {
 }
 
 // Server gives out the workspace's shared invite link, which admins set with
-// the slash command Command handles.
+// the slash command Command handles, if set.
 type Server struct {
 	Page    Page
 	Invites *Invites
@@ -41,8 +41,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /health", s.healthz)
-	// Slack's servers post slash commands here
-	mux.Handle("POST /slack/commands", s.Command)
+	if s.Command != nil {
+		// Slack's servers post slash commands here
+		mux.Handle("POST /slack/commands", s.Command)
+	}
 	mux.Handle("GET /assets/{file}", cacheFor(86400, http.FileServerFS(assets)))
 	// slackin's badge, which READMEs embed; this one has no member count
 	mux.Handle("GET /badge.svg", cacheFor(86400, http.HandlerFunc(badge)))

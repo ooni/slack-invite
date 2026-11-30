@@ -164,15 +164,28 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("defaults: %v %q %+v %q", err, addr, s, gotName)
 	}
 
+	// Only the parameter: the link is set by hand, reminders go to the log
+	s, _, err = fromEnv(env(map[string]string{"INVITE_LINK_PARAMETER": "/p"}), store)
+	if err != nil || s.Command != nil || s.Invites == nil {
+		t.Fatalf("parameter only: %v %+v", err, s)
+	}
+	if _, ok := s.Invites.Reminder.(logReminder); !ok {
+		t.Fatalf("reminder without a webhook: %T", s.Invites.Reminder)
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/slack/commands", strings.NewReader("text=")))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("slash command without its settings: status %d", w.Code)
+	}
+
 	bad := []map[string]string{
-		{"SLACK_WEBHOOK_URL": ""},
 		{"SLACK_WEBHOOK_URL_FILE": "/x"},
 		{"SLACK_WEBHOOK_URL": "https://evil.example/hook"},
 		{"SLACK_WEBHOOK_URL": "http://hooks.slack.com/services/x"},
 		{"SLACK_WEBHOOK_URL": "", "SLACK_WEBHOOK_URL_FILE": "/does/not/exist"},
-		{"SLACK_SIGNING_SECRET": ""},
+		{"SLACK_SIGNING_SECRET": ""}, // the channel alone
 		{"SLACK_SIGNING_SECRET": "", "SLACK_SIGNING_SECRET_FILE": "/does/not/exist"},
-		{"SLACK_ADMIN_CHANNEL": ""},
+		{"SLACK_ADMIN_CHANNEL": ""}, // the secret alone
 		{"SLACK_ADMIN_CHANNEL": "#admins"},
 		{"INVITE_LINK_PARAMETER": ""},
 		{"SLACK_SIGNIN_URL": "javascript:alert(1)"},

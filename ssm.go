@@ -78,6 +78,10 @@ func parseStoredLink(value string, modified time.Time) (InviteLink, error) {
 	if err := json.Unmarshal([]byte(value), &l); err != nil {
 		return InviteLink{}, errors.New("the stored invite link is neither JSON nor a link")
 	}
+	if l.URL == "" {
+		// No link yet, e.g. a parameter created with {}
+		return InviteLink{}, nil
+	}
 	link, err := ParseInviteURL(l.URL, "")
 	if err != nil {
 		return InviteLink{}, fmt.Errorf("the stored invite link: %w", err)

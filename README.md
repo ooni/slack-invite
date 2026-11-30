@@ -41,16 +41,22 @@ From the environment:
 
 | Variable | |
 |---|---|
-| `INVITE_LINK_PARAMETER` | SSM parameter that holds the link. Needs `AWS_REGION`, and credentials that may read and write the parameter (on ECS, the task role) |
-| `SLACK_SIGNING_SECRET` | The Slack app's signing secret (Basic Information → App Credentials) |
+| `INVITE_LINK_PARAMETER` | Required. SSM parameter that holds the link. Needs `AWS_REGION`, and credentials that may read and write the parameter (on ECS, the task role) |
+| `SLACK_SIGNING_SECRET` | The Slack app's signing secret (Basic Information → App Credentials). With `SLACK_ADMIN_CHANNEL`, turns on `/invite-link` |
 | `SLACK_SIGNING_SECRET_FILE` | Or a file holding it |
 | `SLACK_ADMIN_CHANNEL` | ID of the channel the link may be set from (`C0123...`; channel details → About) |
-| `SLACK_WEBHOOK_URL` | Incoming webhook the reminders are posted to, in the admin channel (`https://hooks.slack.com/services/...`) |
+| `SLACK_WEBHOOK_URL` | Incoming webhook the reminders are posted to, in the admin channel (`https://hooks.slack.com/services/...`). Without it, reminders only go to the log |
 | `SLACK_WEBHOOK_URL_FILE` | Or a file holding it |
 | `WORKSPACE_NAME` | Shown on the page and in reminders (default `OONI`) |
 | `CONTACT_EMAIL` | Shown for people who have trouble joining |
 | `SLACK_SIGNIN_URL` | The workspace's URL (`https://<workspace>.slack.com/`), linked for members to sign in |
 | `LISTEN_ADDR` | Address to listen on (default `:3000`; the image sets `:80`) |
+
+Without the Slack settings, set the link in the parameter by hand; the 30
+days count from when it was written:
+
+    aws ssm put-parameter --name <parameter> --type String --overwrite \
+        --value 'https://join.slack.com/t/<workspace>/shared_invite/...'
 
 The Slack app (the one whose incoming webhook posts to the admin channel)
 needs a slash command: Slash Commands → Create New Command, named
